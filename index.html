@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1530">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Traduis-moi ça – Direct</title>
+<link rel="manifest" href="manifest.json">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:#fff;font:16px/1.4 system-ui,-apple-system,Roboto,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0}
+video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#ov{position:absolute;inset:0;pointer-events:none}
+.lab{position:absolute;background:rgba(255,210,63,.95);color:#0d1530;font-weight:600;border-radius:6px;padding:2px 6px;line-height:1.2;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+#top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;align-items:center;gap:10px;background:linear-gradient(#000a,#0000)}
+#top b{font-size:18px;flex:1}
+#pill{font-size:13px;background:#1d3fd8;border-radius:99px;padding:4px 10px}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:12px 14px calc(env(safe-area-inset-bottom) + 14px);background:linear-gradient(#0000,#000d 30%)}
+#txt{max-height:32vh;overflow:auto;background:#0d1530ee;border-radius:16px;padding:12px 14px;margin-bottom:12px;font-size:18px;white-space:pre-wrap;display:none}
+#txt small{display:block;color:#aab2d4;font-size:13px;margin-top:8px}
+.row{display:flex;gap:10px}
+button{flex:1;min-height:54px;border:0;border-radius:16px;font:inherit;font-weight:700;background:#ffffff22;color:#fff;backdrop-filter:blur(6px)}
+button.main{background:#ffd23f;color:#0d1530}
+button:focus-visible{outline:3px solid #ffd23f;outline-offset:2px}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;text-align:center;background:#1d3fd8}
+#start h1{font-size:38px;line-height:1.05}
+#start p{max-width:420px;opacity:.9}
+#start button{flex:none;width:min(320px,100%);font-size:20px;min-height:64px}
+#prog{width:min(320px,100%);display:none}
+#prog div{height:10px;border-radius:9px;background:#ffffff33;overflow:hidden;margin-top:8px}
+#prog i{display:block;height:100%;width:0;background:#ffd23f;transition:width .3s}
+#msg{font-size:14px;min-height:1.4em}
+</style>
+</head>
+<body>
+<div id="stage"><video id="v" playsinline muted autoplay></video><div id="ov"></div></div>
+<div id="top"><b>Traduis-moi ça</b><span id="pill">EN → FR</span></div>
+<div id="bar">
+  <div id="txt"></div>
+  <div class="row">
+    <button id="bPause" class="main" type="button">⏸ Figer</button>
+    <button id="bList" type="button">Texte</button>
+    <button id="bTorch" type="button" hidden>💡 Lampe</button>
+  </div>
+</div>
+<div id="start">
+  <h1>Traduis-moi ça</h1>
+  <p>Vise un texte en anglais avec ta caméra : la traduction française s'affiche directement dessus.</p>
+  <button id="bGo" class="main" type="button">📷 Ouvrir la caméra</button>
+  <div id="prog"><span id="pTxt">Préparation…</span><div><i id="pBar"></i></div></div>
+  <p id="msg"></p>
+  <p style="font-size:13px;opacity:.75">La 1re fois, l'appli télécharge ses outils (environ 100 Mo, de préférence en Wi-Fi). Ensuite tout se fait sur ton téléphone, sans compte.</p>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script type="module">
+import {pipeline, env} from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
+env.allowLocalModels = false;
+
+const $ = id => document.getElementById(id);
+const v = $('v'), ov = $('ov');
+let worker, translator, track, paused = false, torch = false, showList = false;
+const cache = new Map();
+let lastLines = [];
+
+const prog = {ocr:0, tr:0};
+const setProg = () => { const p = Math.round((prog.ocr*0.15 + prog.tr*0.85)*100); $('pBar').style.width = p+'%'; $('pTxt').textContent = 'Téléchargement des outils… '+p+' %'; };
+
+async function loadTools(){
+  $('prog').style.display = 'block';
+  const ocrP = Tesseract.createWorker('eng', 1, {logger: m => { if (typeof m.progress === 'number') { prog.ocr = m.progress; setProg(); } }});
+  const files = {};
+  const trP = pipeline('translation', 'Xenova/opus-mt-en-fr', {dtype:'q8', progress_callback: d => {
+    if (d.status === 'progress' && d.total) { files[d.file] = [d.loaded, d.total];
+      let l=0,t=0; for (const [a,b] of Object.values(files)) { l+=a; t+=b; } prog.tr = t ? l/t : 0; setProg(); }
+  }});
+  [worker, translator] = await Promise.all([ocrP, trP]);
+}
+
+async function startCam(){
+  const s = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}}, audio:false});
+  v.srcObject = s; await v.play();
+  track = s.getVideoTracks()[0];
+  try { if (track.getCapabilities?.().torch) $('bTorch').hidden = false; } catch(e){}
+}
+
+$('bGo').addEventListener('click', async () => {
+  $('bGo').disabled = true; $('msg').textContent = '';
+  try {
+    await startCam();
+    await loadTools();
+    $('start').style.display = 'none';
+    loop();
+  } catch(e) {
+    console.error(e);
+    $('bGo').disabled = false;
+    $('msg').textContent = e && e.name === 'NotAllowedError'
+      ? "Tu dois autoriser la caméra (dans les réglages du navigateur), puis réessayer."
+      : "Ça n'a pas marché : " + (e && e.message || e) + ". Vérifie ta connexion et réessaie.";
+  }
+});
+
+const cv = document.createElement('canvas');
+function grab(){
+  const w = v.videoWidth, h = v.videoHeight, k = Math.min(1, 1280/Math.max(w,h));
+  cv.width = Math.round(w*k); cv.height = Math.round(h*k);
+  cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+  return k;
+}
+
+const clean = s => s.replace(/[|_~]+/g,' ').replace(/\s+/g,' ').trim();
+const good = l => l.confidence > 55 && /[a-zA-Z]{2,}/.test(l.text) && clean(l.text).length > 1;
+
+async function translate(arr){
+  const todo = [...new Set(arr.filter(t => !cache.has(t)))];
+  if (todo.length) {
+    const out = await translator(todo, {max_new_tokens: 128});
+    todo.forEach((t,i) => cache.set(t, out[i]?.translation_text || t));
+    if (cache.size > 500) cache.delete(cache.keys().next().value);
+  }
+  return arr.map(t => cache.get(t));
+}
+
+function draw(lines, k){
+  ov.textContent = '';
+  const vw = v.videoWidth*k, vh = v.videoHeight*k;
+  const W = ov.clientWidth, H = ov.clientHeight, s = Math.max(W/vw, H/vh);
+  const dx = (W - vw*s)/2, dy = (H - vh*s)/2;
+  for (const l of lines) {
+    const b = l.bbox, d = document.createElement('div');
+    d.className = 'lab'; d.textContent = l.fr;
+    d.style.left = Math.max(0, b.x0*s+dx) + 'px';
+    d.style.top = (b.y0*s+dy) + 'px';
+    d.style.maxWidth = Math.max(120, (b.x1-b.x0)*s*1.3) + 'px';
+    d.style.fontSize = Math.min(28, Math.max(13, (b.y1-b.y0)*s*0.75)) + 'px';
+    ov.append(d);
+  }
+  const t = $('txt');
+  if (showList) { t.style.display = 'block'; t.textContent = lines.length ? lines.map(l=>l.fr).join('\n') : 'Aucun texte anglais repéré. Rapproche-toi du texte.';
+    if (lines.length) { const sm = document.createElement('small'); sm.textContent = lines.map(l=>l.en).join('\n'); t.append(sm); } }
+}
+
+async function loop(){
+  while (true) {
+    if (!paused && v.readyState >= 2) {
+      try {
+        const k = grab();
+        const {data} = await worker.recognize(cv);
+        const lines = (data.lines||[]).filter(good).map(l => ({en: clean(l.text), bbox: l.bbox}));
+        const fr = await translate(lines.map(l=>l.en));
+        lines.forEach((l,i) => l.fr = fr[i]);
+        if (!paused) { lastLines = lines; draw(lines, k); }
+      } catch(e) { console.error(e); }
+    }
+    await new Promise(r => setTimeout(r, paused ? 300 : 150));
+  }
+}
+
+$('bPause').addEventListener('click', () => {
+  paused = !paused;
+  if (paused) v.pause(); else v.play();
+  $('bPause').textContent = paused ? '▶ Reprendre' : '⏸ Figer';
+});
+$('bList').addEventListener('click', () => {
+  showList = !showList;
+  $('txt').style.display = showList ? 'block' : 'none';
+  if (showList) draw(lastLines, Math.min(1, 1280/Math.max(v.videoWidth||1, v.videoHeight||1)));
+});
+$('bTorch').addEventListener('click', async () => {
+  torch = !torch;
+  try { await track.applyConstraints({advanced:[{torch}]}); } catch(e){ torch = false; }
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script>
+</body>
+</html>
