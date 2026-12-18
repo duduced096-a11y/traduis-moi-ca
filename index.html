@@ -129,7 +129,14 @@ function grab(target){
   acc=0; while(hi>0&&(acc+=hist[hi])<n*0.02)hi--;
   const sc=255/Math.max(30,hi-lo);
   for(let i=0;i<d.length;i+=4){const l=Math.max(0,Math.min(255,(d[i]-lo)*sc)); d[i]=d[i+1]=d[i+2]=l;}
-  g.putImageData(im,0,0);
+  // marge autour du texte (sinon la 1re lettre au bord est souvent perdue)
+  let br=0,bn=0; const W4=cv.width*4;
+  for(let x=0;x<cv.width;x+=4){br+=d[x*4]+d[d.length-W4+x*4];bn+=2}
+  for(let y=0;y<cv.height;y+=4){br+=d[y*W4]+d[y*W4+W4-4];bn+=2}
+  const pad=Math.round(cv.height*0.08)+16, bg=Math.round(br/bn);
+  cv.width+=2*pad; cv.height+=2*pad;
+  g.fillStyle=`rgb(${bg},${bg},${bg})`; g.fillRect(0,0,cv.width,cv.height);
+  g.putImageData(im,pad,pad);
 }
 
 const alpha = w => /[a-zA-Z]/.test(w);
@@ -146,7 +153,17 @@ function readParas(data){
     const txt=words.join(' ').replace(/\s+([.,!?:;])/g,'$1').trim();
     if(txt.replace(/[^a-zA-Z]/g,'').length>=2) out.push(txt);
   }
-  return out;
+  return sentences(out);
+}
+// Recolle les morceaux coupés en fin de ligne et redécoupe en phrases
+function sentences(paras){
+  const out=[]; let cur='';
+  for(const p of paras){
+    cur = cur ? cur+' '+p : p;
+    if(/[.!?:]["'’)]?$/.test(cur) || cur.length>160){ out.push(...cur.split(/(?<=[.!?])\s+(?=[A-Z0-9"'])/)); cur=''; }
+  }
+  if(cur) out.push(...cur.split(/(?<=[.!?])\s+(?=[A-Z0-9"'])/));
+  return out.map(t=>t.trim()).filter(Boolean);
 }
 async function ocr(target){
   grab(target);
@@ -180,8 +197,8 @@ function show(en,fr,force){
   shown={en,fr,at:now};
   const t=$('txt'); t.textContent='';
   if(!en.length){t.className='wait';t.textContent='Je ne vois pas encore de texte anglais. Rapproche-toi, tiens le téléphone bien droit et évite les reflets.';return;}
-  t.className=''; t.textContent=fr.join('\n\n');
-  if(showList){const sm=document.createElement('small');sm.textContent=en.join('\n\n');t.append(sm);}
+  t.className=''; t.textContent=fr.join(' ');
+  if(showList){const sm=document.createElement('small');sm.textContent=en.join(' ');t.append(sm);}
 }
 
 async function loop(){
