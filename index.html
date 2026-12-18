@@ -13,12 +13,15 @@ html,body{height:100%;background:#000;color:#fff;font:16px/1.4 system-ui,-apple-
 #stage{position:fixed;inset:0}
 video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #ov{position:absolute;inset:0;pointer-events:none}
+#vf{position:absolute;left:7%;right:7%;top:16%;height:38%;border:3px solid #ffd23f;border-radius:18px;box-shadow:0 0 0 100vmax rgba(0,0,0,.35);pointer-events:none}
+#vf span{position:absolute;top:-30px;left:0;right:0;text-align:center;font-size:14px;font-weight:600;text-shadow:0 1px 3px #000}
 .lab{position:absolute;background:rgba(255,210,63,.95);color:#0d1530;font-weight:600;border-radius:6px;padding:2px 6px;line-height:1.2;box-shadow:0 2px 8px rgba(0,0,0,.4)}
 #top{position:fixed;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;align-items:center;gap:10px;background:linear-gradient(#000a,#0000)}
 #top b{font-size:18px;flex:1}
 #pill{font-size:13px;background:#1d3fd8;border-radius:99px;padding:4px 10px}
 #bar{position:fixed;left:0;right:0;bottom:0;padding:12px 14px calc(env(safe-area-inset-bottom) + 14px);background:linear-gradient(#0000,#000d 30%)}
-#txt{max-height:32vh;overflow:auto;background:#0d1530ee;border-radius:16px;padding:12px 14px;margin-bottom:12px;font-size:18px;white-space:pre-wrap;display:none}
+#txt{max-height:36vh;overflow:auto;background:#0d1530ee;border-radius:16px;padding:12px 14px;margin-bottom:12px;font-size:20px;font-weight:600;white-space:pre-wrap}
+#txt.wait{font-weight:400;font-size:16px;color:#aab2d4}
 #txt small{display:block;color:#aab2d4;font-size:13px;margin-top:8px}
 .row{display:flex;gap:10px}
 button{flex:1;min-height:54px;border:0;border-radius:16px;font:inherit;font-weight:700;background:#ffffff22;color:#fff;backdrop-filter:blur(6px)}
@@ -35,13 +38,13 @@ button:focus-visible{outline:3px solid #ffd23f;outline-offset:2px}
 </style>
 </head>
 <body>
-<div id="stage"><video id="v" playsinline muted autoplay></video><div id="ov"></div></div>
+<div id="stage"><video id="v" playsinline muted autoplay></video><div id="ov"></div><div id="vf"><span>Place le texte anglais dans le cadre</span></div></div>
 <div id="top"><b>Traduis-moi ça</b><span id="pill">EN → FR</span></div>
 <div id="bar">
-  <div id="txt"></div>
+  <div id="txt" class="wait">Vise un texte en anglais…</div>
   <div class="row">
     <button id="bPause" class="main" type="button">⏸ Figer</button>
-    <button id="bList" type="button">Texte</button>
+    <button id="bList" type="button">Voir l'anglais</button>
     <button id="bTorch" type="button" hidden>💡 Lampe</button>
   </div>
 </div>
@@ -63,7 +66,6 @@ const $ = id => document.getElementById(id);
 const v = $('v'), ov = $('ov');
 let worker, translator, track, paused = false, torch = false, showList = false;
 const cache = new Map();
-let lastLines = [];
 
 const prog = {ocr:0, tr:0};
 const setProg = () => { const p = Math.round((prog.ocr*0.15 + prog.tr*0.85)*100); $('pBar').style.width = p+'%'; $('pTxt').textContent = 'Téléchargement des outils… '+p+' %'; };
@@ -80,10 +82,11 @@ async function loadTools(){
 }
 
 async function startCam(){
-  const s = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}}, audio:false});
+  const s = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}, width:{ideal:2560}, height:{ideal:1440}}, audio:false});
   v.srcObject = s; await v.play();
   track = s.getVideoTracks()[0];
-  try { if (track.getCapabilities?.().torch) $('bTorch').hidden = false; } catch(e){}
+  try { const cap = track.getCapabilities?.() || {}; if (cap.torch) $('bTorch').hidden = false;
+    if ((cap.focusMode||[]).includes('continuous')) await track.applyConstraints({advanced:[{focusMode:'continuous'}]}); } catch(e){}
 }
 
 $('bGo').addEventListener('click', async () => {
@@ -103,70 +106,110 @@ $('bGo').addEventListener('click', async () => {
 });
 
 const cv = document.createElement('canvas');
-function grab(){
-  const w = v.videoWidth, h = v.videoHeight, k = Math.min(1, 1280/Math.max(w,h));
-  cv.width = Math.round(w*k); cv.height = Math.round(h*k);
-  cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
-  return k;
+// Partie de la vidéo qui est dans le cadre jaune (la vidéo est en "cover")
+function cropRect(){
+  const vw=v.videoWidth, vh=v.videoHeight, W=v.clientWidth, H=v.clientHeight;
+  const s=Math.max(W/vw,H/vh), dx=(W-vw*s)/2, dy=(H-vh*s)/2;
+  const r=$('vf').getBoundingClientRect(), o=v.getBoundingClientRect();
+  let x=(r.left-o.left-dx)/s, y=(r.top-o.top-dy)/s, w=r.width/s, h=r.height/s;
+  x=Math.max(0,x); y=Math.max(0,y); w=Math.min(vw-x,w); h=Math.min(vh-y,h);
+  return {x,y,w,h};
+}
+// Découpe le cadre, agrandit, passe en gris et renforce le contraste
+function grab(target){
+  const c=cropRect(), k=Math.min(2.5, target/c.w);
+  cv.width=Math.round(c.w*k); cv.height=Math.round(c.h*k);
+  const g=cv.getContext('2d',{willReadFrequently:true});
+  g.imageSmoothingQuality='high';
+  g.drawImage(v,c.x,c.y,c.w,c.h,0,0,cv.width,cv.height);
+  const im=g.getImageData(0,0,cv.width,cv.height), d=im.data, hist=new Uint32Array(256);
+  for(let i=0;i<d.length;i+=4){const l=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8; d[i]=l; hist[l]++;}
+  const n=d.length/4; let lo=0,hi=255,acc=0;
+  while(lo<255&&(acc+=hist[lo])<n*0.02)lo++;
+  acc=0; while(hi>0&&(acc+=hist[hi])<n*0.02)hi--;
+  const sc=255/Math.max(30,hi-lo);
+  for(let i=0;i<d.length;i+=4){const l=Math.max(0,Math.min(255,(d[i]-lo)*sc)); d[i]=d[i+1]=d[i+2]=l;}
+  g.putImageData(im,0,0);
 }
 
-const clean = s => s.replace(/[|_~]+/g,' ').replace(/\s+/g,' ').trim();
-const good = l => l.confidence > 55 && /[a-zA-Z]{2,}/.test(l.text) && clean(l.text).length > 1;
+const alpha = w => /[a-zA-Z]/.test(w);
+// Garde les mots fiables et reconstruit des phrases par paragraphe
+function readParas(data){
+  const out=[];
+  for(const p of (data.paragraphs||[])){
+    const words=[];
+    for(const l of (p.lines||[])) for(const w of (l.words||[])){
+      const t=w.text.replace(/[|_~«»]+/g,'').trim();
+      if(!t||!alpha(t))continue;
+      if(w.confidence>=45 || (w.confidence>=25 && /^[A-Za-z][a-z'’-]{2,}[.,!?:;]?$/.test(t))) words.push(t);
+    }
+    const txt=words.join(' ').replace(/\s+([.,!?:;])/g,'$1').trim();
+    if(txt.replace(/[^a-zA-Z]/g,'').length>=2) out.push(txt);
+  }
+  return out;
+}
+async function ocr(target){
+  grab(target);
+  let {data}=await worker.recognize(cv);
+  let paras=readParas(data);
+  if(!paras.length){ // 2e essai : mode "texte éparpillé" (panneaux, étiquettes)
+    await worker.setParameters({tessedit_pageseg_mode:'11'});
+    ({data}=await worker.recognize(cv));
+    await worker.setParameters({tessedit_pageseg_mode:'3'});
+    paras=readParas(data);
+  }
+  return paras;
+}
 
 async function translate(arr){
   const todo = [...new Set(arr.filter(t => !cache.has(t)))];
   if (todo.length) {
-    const out = await translator(todo, {max_new_tokens: 128});
+    const out = await translator(todo, {max_new_tokens: 256});
     todo.forEach((t,i) => cache.set(t, out[i]?.translation_text || t));
-    if (cache.size > 500) cache.delete(cache.keys().next().value);
+    while (cache.size > 300) cache.delete(cache.keys().next().value);
   }
   return arr.map(t => cache.get(t));
 }
 
-function draw(lines, k){
-  ov.textContent = '';
-  const vw = v.videoWidth*k, vh = v.videoHeight*k;
-  const W = ov.clientWidth, H = ov.clientHeight, s = Math.max(W/vw, H/vh);
-  const dx = (W - vw*s)/2, dy = (H - vh*s)/2;
-  for (const l of lines) {
-    const b = l.bbox, d = document.createElement('div');
-    d.className = 'lab'; d.textContent = l.fr;
-    d.style.left = Math.max(0, b.x0*s+dx) + 'px';
-    d.style.top = (b.y0*s+dy) + 'px';
-    d.style.maxWidth = Math.max(120, (b.x1-b.x0)*s*1.3) + 'px';
-    d.style.fontSize = Math.min(28, Math.max(13, (b.y1-b.y0)*s*0.75)) + 'px';
-    ov.append(d);
-  }
-  const t = $('txt');
-  if (showList) { t.style.display = 'block'; t.textContent = lines.length ? lines.map(l=>l.fr).join('\n') : 'Aucun texte anglais repéré. Rapproche-toi du texte.';
-    if (lines.length) { const sm = document.createElement('small'); sm.textContent = lines.map(l=>l.en).join('\n'); t.append(sm); } }
+let shown={en:[],fr:[],at:0};
+function show(en,fr,force){
+  const len=a=>a.join(' ').length, now=Date.now();
+  // évite que le texte saute : on ne remplace un bon résultat que par un aussi bon, ou après 3 s
+  if(!force && shown.en.length && len(en) < len(shown.en)*0.6 && now-shown.at<3000) return;
+  if(!force && !en.length && now-shown.at<3000) return;
+  shown={en,fr,at:now};
+  const t=$('txt'); t.textContent='';
+  if(!en.length){t.className='wait';t.textContent='Je ne vois pas encore de texte anglais. Rapproche-toi, tiens le téléphone bien droit et évite les reflets.';return;}
+  t.className=''; t.textContent=fr.join('\n\n');
+  if(showList){const sm=document.createElement('small');sm.textContent=en.join('\n\n');t.append(sm);}
 }
 
 async function loop(){
   while (true) {
     if (!paused && v.readyState >= 2) {
       try {
-        const k = grab();
-        const {data} = await worker.recognize(cv);
-        const lines = (data.lines||[]).filter(good).map(l => ({en: clean(l.text), bbox: l.bbox}));
-        const fr = await translate(lines.map(l=>l.en));
-        lines.forEach((l,i) => l.fr = fr[i]);
-        if (!paused) { lastLines = lines; draw(lines, k); }
+        const en = await ocr(1400);
+        const fr = await translate(en);
+        if (!paused) show(en, fr);
       } catch(e) { console.error(e); }
     }
-    await new Promise(r => setTimeout(r, paused ? 300 : 150));
+    await new Promise(r => setTimeout(r, paused ? 300 : 100));
   }
 }
 
-$('bPause').addEventListener('click', () => {
+$('bPause').addEventListener('click', async () => {
   paused = !paused;
-  if (paused) v.pause(); else v.play();
   $('bPause').textContent = paused ? '▶ Reprendre' : '⏸ Figer';
+  if (paused) {
+    v.pause();
+    const t=$('txt'); t.className='wait'; t.textContent='Lecture précise de l\'image figée…';
+    try { const en = await ocr(2200); show(en, await translate(en), true); } catch(e){ console.error(e); }
+  } else v.play();
 });
 $('bList').addEventListener('click', () => {
   showList = !showList;
-  $('txt').style.display = showList ? 'block' : 'none';
-  if (showList) draw(lastLines, Math.min(1, 1280/Math.max(v.videoWidth||1, v.videoHeight||1)));
+  $('bList').textContent = showList ? 'Cacher l\'anglais' : 'Voir l\'anglais';
+  show(shown.en, shown.fr, true);
 });
 $('bTorch').addEventListener('click', async () => {
   torch = !torch;
